@@ -1,0 +1,40 @@
+services:
+  antifraud-postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: antifraud_db
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d antifraud_db"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      - marketplace
+
+  antifraud-service:
+    build:
+      context: .
+    environment:
+      POSTGRES_HOST: antifraud-postgres
+      POSTGRES_DATABASE_NAME: antifraud_db
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USERNAME: postgres
+      LMS_LLM_API_KEY: ${LMS_LLM_API_KEY:-}
+    depends_on:
+      antifraud-postgres:
+        condition: service_healthy
+    networks:
+      - marketplace
+
+networks:
+  marketplace:
+    name: marketplace
+    external: true
+
+volumes:
+  pgdata:
