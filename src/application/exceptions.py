@@ -53,3 +53,23 @@ class JevUnavailable(JevError):
     """Jev временно недоступен."""
 
     retryable = True
+
+
+class AdServiceError(Exception):
+    """Ошибка взаимодействия с Ad Service."""
+
+
+class AdUnavailable(AdServiceError):
+    """Ad Service временно недоступен; результат задачи нужно повторить."""
+
+
+class AdContractError(AdServiceError):
+    """Ad Service вернул ответ, не соответствующий контракту."""
+
+
+class AuthServiceError(Exception):
+    """Ошибка взаимодействия с Auth Service."""
+
+
+class AuthUnavailable(AuthServiceError):
+    """Auth Service временно недоступен; enforcement нужно повторить."""

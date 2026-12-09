@@ -15,18 +15,97 @@ services:
     networks:
       - marketplace
 
-  antifraud-service:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda start
+      - --smp 1
+      - --memory 512M
+      - --reserve-memory 0M
+      - --overprovisioned
+      - --node-id 0
+      - --kafka-addr PLAINTEXT://0.0.0.0:29092,OUTSIDE://0.0.0.0:9092
+      - --advertise-kafka-addr PLAINTEXT://redpanda:29092,OUTSIDE://localhost:9092
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks:
+      - marketplace
+
+  antifraud-migrate:
     build:
       context: .
+    command: ["uv", "run", "alembic", "upgrade", "head"]
     environment:
       POSTGRES_HOST: antifraud-postgres
       POSTGRES_DATABASE_NAME: antifraud_db
       POSTGRES_PASSWORD: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USERNAME: postgres
-      LMS_LLM_API_KEY: ${LMS_LLM_API_KEY:-}
     depends_on:
       antifraud-postgres:
+        condition: service_healthy
+    networks:
+      - marketplace
+
+  antifraud-service:
+    build:
+      context: .
+    environment:
+      &antifraud-environment
+      POSTGRES_HOST: antifraud-postgres
+      POSTGRES_DATABASE_NAME: antifraud_db
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USERNAME: postgres
+      AD_SERVICE_URL: http://ad-service:8002
+      AUTH_SERVICE_URL: http://auth-service:8000
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
+      KAFKA_TOPIC_ADS: ads
+      KAFKA_CONSUMER_GROUP: antifraud-service
+      LMS_LLM_API_KEY: ${LMS_LLM_API_KEY:-}
+      LMS_LLM_ENDPOINT: ${LMS_LLM_ENDPOINT:-https://llm.python-labs.ru/v1/answers}
+      MODERATION_BLOCK_THRESHOLD: ${MODERATION_BLOCK_THRESHOLD:-0.5}
+      MODERATION_APPROVE_THRESHOLD: ${MODERATION_APPROVE_THRESHOLD:-0.2}
+      FRAUD_SANCTION_THRESHOLD: ${FRAUD_SANCTION_THRESHOLD:-3}
+      FRAUD_SANCTION_WINDOW_DAYS: ${FRAUD_SANCTION_WINDOW_DAYS:-7}
+      PORT: "8005"
+    depends_on:
+      antifraud-postgres:
+        condition: service_healthy
+      antifraud-migrate:
+        condition: service_completed_successfully
+      redpanda:
+        condition: service_healthy
+    networks:
+      - marketplace
+
+  antifraud-worker:
+    build:
+      context: .
+    command: ["uv", "run", "python", "-m", "bin.worker"]
+    environment: *antifraud-environment
+    depends_on:
+      antifraud-postgres:
+        condition: service_healthy
+      antifraud-migrate:
+        condition: service_completed_successfully
+    networks:
+      - marketplace
+
+  antifraud-consumer:
+    build:
+      context: .
+    command: ["uv", "run", "python", "-m", "bin.consumer"]
+    environment: *antifraud-environment
+    depends_on:
+      antifraud-postgres:
+        condition: service_healthy
+      antifraud-migrate:
+        condition: service_completed_successfully
+      redpanda:
         condition: service_healthy
     networks:
       - marketplace
