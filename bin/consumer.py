@@ -37,7 +37,7 @@ async def main() -> None:
     handler = ModerationEventConsumer(store, ad, PROMPT_VERSION)
     consumer = KafkaModerationConsumer(
         handler,
-        bootstrap_servers=settings.kafka_bootstrap_servers,
+        bootstrap_servers=settings.kafka_servers,
         topic=settings.kafka_topic_ads,
         group_id=settings.kafka_consumer_group,
         retry_base_seconds=settings.consumer_retry_base_seconds,

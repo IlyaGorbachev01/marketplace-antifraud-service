@@ -29,7 +29,8 @@ class Settings(BaseSettings):
     auth_service_url: str = "http://localhost:8000"
     http_timeout_seconds: float = 10.0
 
-    kafka_bootstrap_servers: str = "localhost:9092"
+    kafka_bootstrap_servers: str = ""
+    kafka_brokers: str = ""
     kafka_topic_ads: str = "ads"
     kafka_consumer_group: str = "antifraud-service"
 
@@ -53,6 +54,11 @@ class Settings(BaseSettings):
     enforcement_max_attempts: int = 10
 
     port: int = 8000
+
+    @property
+    def kafka_servers(self) -> str:
+        """Платформа может передавать брокеры как KAFKA_BROKERS."""
+        return self.kafka_bootstrap_servers or self.kafka_brokers or "localhost:9092"
 
     @property
     def database_url(self) -> str:
