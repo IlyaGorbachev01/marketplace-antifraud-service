@@ -76,6 +76,12 @@ Search индексирует только активные объявления
 | Worker | `python -m bin.worker` | Jev, решение, Ad, санкции |
 | Migrations | `alembic upgrade head` | схема PostgreSQL |
 
+В кластере все процессы запускаются одним контейнером через `bash ./run.sh`:
+миграции выполняются до старта, затем API, worker и consumer. Падение любого
+процесса завершает контейнер, SIGTERM останавливает все процессы. Worker и
+consumer получают порты метрик `9101` и `9102` (`WORKER_METRICS_PORT`,
+`CONSUMER_METRICS_PORT`), API отдаёт `/metrics` на основном порту.
+
 ## Запуск
 
 Из корня рабочего пространства:

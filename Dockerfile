@@ -26,6 +26,6 @@ RUN uv sync --frozen --no-dev && chown -R appuser:appuser /app /opt/venv
 
 USER appuser
 
-EXPOSE 8000
+EXPOSE 8000 9100 9101 9102
 
-CMD ["python", "-m", "bin.api"]
+CMD ["bash", "./run.sh"]
