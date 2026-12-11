@@ -4,7 +4,7 @@
 
 ## Текущий статус
 
-Реализованы этапы 3 и 4:
+Реализованы этапы 3–7:
 
 - изолированный клиент Jev: prompt `v3`, пять вопросов `noul`, строгая
   валидация ответа, timeout, retry, `429`/`Retry-After`, budget guard;
@@ -20,12 +20,15 @@
   `account_enforcements` для идемпотентной санкции;
 - Kafka consumer событий `ad.created` / `ad.updated`; остальные события
   игнорируются;
-- endpoints `GET /health`, `GET /ready`, `POST /internal/checks`,
-  `GET /internal/checks/{ad_id}`;
-- общий budget guard в БД, пригодный для нескольких worker-процессов.
+- endpoints `GET /health`, `GET /ready`, `GET /metrics`,
+  `POST /internal/checks`, `GET /internal/checks/{ad_id}`;
+- общий budget guard в БД, пригодный для нескольких worker-процессов;
+- Prometheus-метрики очереди, модерации, Jev, санкций и Kafka;
+- CI: lint, unit- и интеграционные тесты, проверка миграций и compose.
 
-Пока не реализованы изменения в Ad, Auth и Search, поэтому сквозной сценарий
-заработает после следующих этапов. Antifraud ожидает от Ad поля
+Ad создаёт и редактирует объявления в `pending`, публикует события через Outbox
+и применяет модерацию только к актуальной версии. Auth выполняет soft delete,
+Search индексирует только активные объявления. Antifraud ожидает от Ad поля
 `content_version`, `content_hash`, `status`, `reason` и внутренние endpoints
 применения модерации и архивации объявлений пользователя.
 
@@ -58,6 +61,8 @@
 | `FRAUD_SANCTION_THRESHOLD` | `3` | уникальных fraud-объявлений для санкции |
 | `FRAUD_SANCTION_WINDOW_DAYS` | `7` | окно по `ad.created_at` |
 | `ENFORCEMENT_MAX_ATTEMPTS` | `10` | попыток выполнения санкции |
+| `METRICS_ENABLED` | `true` | включить экспонирование метрик |
+| `METRICS_PORT` | `9100` | порт scrape-сервера worker/consumer |
 | `PORT` | `8000` | порт HTTP-сервера |
 
 Секреты передаются только через окружение и не попадают в логи и тесты.
@@ -136,11 +141,65 @@ Consumer обрабатывает `ad.created` и `ad.updated`, получает
 uv sync --frozen --python 3.13
 uv run ruff check src/ bin/ tests/
 uv run ruff format --check src/ bin/ tests/
-uv run pytest tests/ -q
+
+# unit-тесты: без внешних сервисов, fake-хранилище и httpx.MockTransport
+uv run pytest tests/ -m "not integration" -q
 ```
 
-Тесты используют fake-хранилище, `httpx.MockTransport` и не обращаются к
-реальному Jev, PostgreSQL или Kafka.
+Интеграционные тесты работают с реальным PostgreSQL, но с fake Jev/Ad/Auth:
+
+```bash
+export POSTGRES_HOST=localhost POSTGRES_PORT=5432 \
+  POSTGRES_USERNAME=postgres POSTGRES_PASSWORD=postgres \
+  POSTGRES_DATABASE_NAME=antifraud_db
+uv run alembic upgrade head
+uv run pytest tests/integration -m integration -q
+```
+
+Вместо `POSTGRES_*` можно передать готовую строку
+`INTEGRATION_DATABASE_URL`. Без конфигурации БД интеграционные тесты
+пропускаются. CI поднимает PostgreSQL и выполняет оба набора отдельными job-ами.
+
+## Мониторинг
+
+API отдаёт метрики на `GET /metrics`; у worker и consumer для этого поднят
+отдельный HTTP-сервер на `METRICS_PORT`. Формат — Prometheus text exposition.
+
+| Метрика | Тип | Назначение |
+| --- | --- | --- |
+| `antifraud_queue_tasks{status}` | gauge | количество задач по статусам |
+| `antifraud_queue_oldest_pending_seconds` | gauge | возраст самой старой pending-задачи |
+| `antifraud_moderation_duration_seconds` | histogram | время обработки задачи |
+| `antifraud_jev_errors_total{kind}` | counter | ошибки Jev: timeout, `429`, auth, `5xx`, схема |
+| `antifraud_jev_budget_remaining_requests` | gauge | остаток бюджета Jev |
+| `antifraud_jev_budget_spent_requests` | gauge | израсходованный бюджет Jev |
+| `antifraud_task_retries_total{kind,failed}` | counter | повторные попытки задач |
+| `antifraud_moderation_decisions_total{decision}` | counter | решения модерации |
+| `antifraud_blocked_ads_total{category}` | counter | блокировки по категориям |
+| `antifraud_stale_results_total{stage}` | counter | устаревшие результаты |
+| `antifraud_expired_leases_total` | counter | истёкшие lease |
+| `antifraud_enforcements_total{outcome}` | counter | санкции аккаунтов |
+| `antifraud_kafka_events_total{event,outcome}` | counter | обработанные события Ad |
+| `antifraud_kafka_errors_total{stage}` | counter | ошибки poll/handle/commit |
+| `antifraud_kafka_retries_total` | counter | повторная обработка событий |
+
+## CI и deployment
+
+`.github/workflows/ci.yml` выполняет:
+
+1. `uv sync --frozen --python 3.13`, Ruff и форматирование;
+2. unit-тесты (`-m "not integration"`);
+3. интеграционные тесты на PostgreSQL с применёнными миграциями;
+4. `alembic upgrade head` на пустой БД и `alembic check`;
+5. `docker compose config --quiet` и проверку чтения `Settings`;
+6. сборку и публикацию `linux/amd64` образа
+   `ghcr.io/<owner>/<repo>:<commit SHA>`;
+7. регистрацию deploy request через `LMS_API_KEY`.
+
+Секреты (`LMS_LLM_API_KEY`, `LMS_API_KEY`, `GITHUB_TOKEN`) задаются только в
+окружении или GitHub Actions secrets и не попадают в репозиторий и логи.
+`Auto Deploy` включается осознанно: последовательный ручной деплой требует его
+отключения.
 
 ## Структура
 
@@ -165,10 +224,14 @@ src/
     http/                          # клиенты Ad и Auth
     messaging/                     # Kafka consumer
     persistence/                   # SQLAlchemy-модели, store, БД
+  observability/
+    metrics.py                     # Prometheus-метрики без зависимостей
+    server.py                      # scrape-сервер worker/consumer
 bin/
   api.py                           # API
   consumer.py                      # Kafka consumer
   worker.py                        # moderation worker
 migrations/                        # Alembic
 tests/                             # unit-тесты без внешних сервисов
+tests/integration/                 # тесты с реальным PostgreSQL
 ```

@@ -16,6 +16,7 @@ from src.domain.entities import (
     ApplyResult,
     TaskStatus,
 )
+from src.observability.metrics import AntifraudMetrics, build_metrics
 from tests.conftest import (
     FakeAdGateway,
     FakeAuthGateway,
@@ -36,12 +37,14 @@ def build_worker(
     max_attempts: int = 5,
     retry_base_seconds: float = 0.0,
     threshold: int = 3,
+    metrics: AntifraudMetrics | None = None,
 ) -> ModerationWorker:
     enforcement = EnforcementService(
         store,
         auth or FakeAuthGateway(),
         ad,
         EnforcementConfig(fraud_sanction_threshold=threshold),
+        metrics=metrics,
     )
     return ModerationWorker(
         store,
@@ -58,6 +61,7 @@ def build_worker(
             sweeper_interval_seconds=3600,
             enforcement_interval_seconds=3600,
         ),
+        metrics=metrics,
     )
 
 
@@ -359,3 +363,71 @@ async def test_worker_loop_stops_on_event() -> None:
     stop.set()
 
     await asyncio.wait_for(worker.run(stop), timeout=1)
+
+
+async def test_worker_reports_decision_and_block_metrics() -> None:
+    metrics = build_metrics()
+    store = FakeModerationStore()
+    ad = FakeAdGateway({1: make_snapshot()})
+    jev = FakeJevClient(make_assessment({"fraud": 0.9, "spam": 0.7}))
+    worker = build_worker(store, ad, jev, metrics=metrics)
+    await store.enqueue_task(make_snapshot(), "v3")
+
+    await worker.run_once()
+
+    assert metrics.decisions.value(decision="blocked") == 1
+    assert metrics.blocked_ads.value(category="fraud") == 1
+    assert metrics.blocked_ads.value(category="spam") == 1
+    assert metrics.moderation_duration.render()[-1] == (
+        "antifraud_moderation_duration_seconds_count 1"
+    )
+
+
+async def test_worker_reports_jev_errors_and_retries() -> None:
+    metrics = build_metrics()
+    store = FakeModerationStore()
+    ad = FakeAdGateway({1: make_snapshot()})
+    jev = FakeJevClient()
+    jev.error = JevTimeout("timed out")
+    worker = build_worker(store, ad, jev, metrics=metrics)
+    await store.enqueue_task(make_snapshot(), "v3")
+
+    await worker.run_once()
+
+    assert metrics.jev_errors.value(kind="timeout") == 1
+    assert metrics.task_retries.value(kind="jev_error", failed="false") == 1
+
+
+async def test_worker_reports_stale_result_metrics() -> None:
+    metrics = build_metrics()
+    store = FakeModerationStore()
+    ad = FakeAdGateway({1: make_snapshot(content_version=2, content_hash="hash-2")})
+    worker = build_worker(store, ad, FakeJevClient(), metrics=metrics)
+    await store.enqueue_task(make_snapshot(), "v3")
+
+    await worker.run_once()
+
+    assert metrics.stale_results.value(stage="snapshot") == 1
+
+
+async def test_worker_reports_enforcement_metric() -> None:
+    metrics = build_metrics()
+    store = FakeModerationStore()
+    now = datetime.now(UTC)
+    await store.save_check(check_for(ad_id=2, ad_created_at=now))
+    await store.save_check(check_for(ad_id=3, ad_created_at=now))
+    ad = FakeAdGateway({1: make_snapshot()})
+    jev = FakeJevClient(make_assessment({"fraud": 0.9}))
+    worker = build_worker(
+        store,
+        ad,
+        jev,
+        FakeAuthGateway(),
+        threshold=3,
+        metrics=metrics,
+    )
+    await store.enqueue_task(make_snapshot(), "v3")
+
+    await worker.run_once()
+
+    assert metrics.enforcements.value(outcome="done") == 1

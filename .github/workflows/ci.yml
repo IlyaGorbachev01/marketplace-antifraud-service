@@ -14,17 +14,49 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --frozen --python 3.13
-      - run: uv run ruff check src/ bin/
-      - run: uv run ruff format --check src/ bin/
+      - run: uv run ruff check src/ bin/ tests/
+      - run: uv run ruff format --check src/ bin/ tests/
 
-  test:
+  unit:
     runs-on: ubuntu-latest
     needs: lint
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --frozen --python 3.13
-      - run: uv run pytest tests/ -v
+      - run: uv run pytest tests/ -m "not integration" -v
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: lint
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: antifraud_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      POSTGRES_USERNAME: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DATABASE_NAME: antifraud_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen --python 3.13
+      - name: Apply migrations
+        run: uv run alembic upgrade head
+      - name: Run integration tests
+        run: uv run pytest tests/integration -m integration -v
 
   migrations:
     runs-on: ubuntu-latest
@@ -53,16 +85,35 @@ jobs:
           POSTGRES_USERNAME: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DATABASE_NAME: test_db
+      - name: Check model/migration sync
+        run: uv run alembic check
+        env:
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: 5432
+          POSTGRES_USERNAME: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DATABASE_NAME: test_db
 
   compose-config:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose -f docker-compose.app.yml config --quiet
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen --python 3.13
+      - name: Validate compose configuration
+        run: docker compose -f docker-compose.app.yml config --quiet
+      - name: Validate settings parsing
+        run: uv run python -c "from src.settings import Settings; Settings()"
+        env:
+          POSTGRES_HOST: localhost
+          POSTGRES_DATABASE_NAME: antifraud_db
+          POSTGRES_USERNAME: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_PORT: 5432
 
   build:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [unit, integration, migrations, compose-config]
     outputs:
       repo: ${{ steps.repo.outputs.repo }}
 

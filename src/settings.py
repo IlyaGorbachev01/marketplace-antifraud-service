@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     enforcement_max_attempts: int = 10
 
     port: int = 8000
+    metrics_enabled: bool = True
+    metrics_port: int = 9100
 
     @property
     def kafka_servers(self) -> str:

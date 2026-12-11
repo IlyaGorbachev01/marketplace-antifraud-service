@@ -6,6 +6,8 @@ from typing import Any
 
 from src.application.ports.moderation import AdGateway, ModerationStore
 from src.domain.entities import AdContentStatus
+from src.observability.metrics import AntifraudMetrics
+from src.observability.metrics import metrics as default_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,7 @@ class ConsumerResult:
     outcome: ConsumerOutcome
     ad_id: int | None = None
     reason: str | None = None
+    event: str | None = None
 
 
 class ModerationEventConsumer:
@@ -33,10 +36,12 @@ class ModerationEventConsumer:
         store: ModerationStore,
         ad: AdGateway,
         prompt_version: str,
+        metrics: AntifraudMetrics | None = None,
     ) -> None:
         self._store = store
         self._ad = ad
         self._prompt_version = prompt_version
+        self._metrics = metrics or default_metrics
 
     async def handle_message(self, raw: bytes) -> ConsumerResult:
         envelope = self._parse(raw)
@@ -48,11 +53,16 @@ class ModerationEventConsumer:
             return ConsumerResult(
                 ConsumerOutcome.IGNORED,
                 reason=f"event_not_consumed:{event}",
+                event=event,
             )
 
         ad_id = payload.get("ad_id")
         if isinstance(ad_id, bool) or not isinstance(ad_id, int):
-            return ConsumerResult(ConsumerOutcome.IGNORED, reason="invalid_ad_id")
+            return ConsumerResult(
+                ConsumerOutcome.IGNORED,
+                reason="invalid_ad_id",
+                event=event,
+            )
 
         snapshot = await self._ad.get_snapshot(ad_id)
         if snapshot is None:
@@ -60,12 +70,14 @@ class ModerationEventConsumer:
                 ConsumerOutcome.IGNORED,
                 ad_id=ad_id,
                 reason="ad_not_found",
+                event=event,
             )
         if snapshot.status != AdContentStatus.PENDING:
             return ConsumerResult(
                 ConsumerOutcome.IGNORED,
                 ad_id=ad_id,
                 reason=f"not_pending:{snapshot.status.value}",
+                event=event,
             )
 
         event_version = payload.get("content_version")
@@ -87,6 +99,8 @@ class ModerationEventConsumer:
             snapshot,
             self._prompt_version,
         )
+        if result.created:
+            self._metrics.tasks_enqueued.inc()
         logger.info(
             "moderation task %s ad_id=%s version=%s",
             "created" if result.created else "exists",
@@ -96,6 +110,7 @@ class ModerationEventConsumer:
         return ConsumerResult(
             ConsumerOutcome.QUEUED if result.created else ConsumerOutcome.EXISTING,
             ad_id=snapshot.ad_id,
+            event=event,
         )
 
     @staticmethod

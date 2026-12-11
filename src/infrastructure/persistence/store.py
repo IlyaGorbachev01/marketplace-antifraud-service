@@ -17,6 +17,7 @@ from src.domain.entities import (
     EnqueueResult,
     ModerationCheck,
     ModerationTask,
+    QueueStats,
     TaskStatus,
 )
 from src.domain.moderation import JevUsage, ViolationCategory
@@ -203,6 +204,25 @@ class SQLAlchemyModerationStore(ModerationStore):
                 .execution_options(synchronize_session=False)
             )
             return int(result.rowcount or 0)
+
+    async def queue_stats(self) -> QueueStats:
+        async with self._session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        ModerationTaskModel.status,
+                        func.count(ModerationTaskModel.id),
+                    ).group_by(ModerationTaskModel.status)
+                )
+            ).all()
+            counts = {status.value: 0 for status in TaskStatus}
+            counts.update({status: int(count) for status, count in rows})
+            oldest = await session.scalar(
+                select(func.min(ModerationTaskModel.created_at)).where(
+                    ModerationTaskModel.status == TaskStatus.PENDING.value
+                )
+            )
+        return QueueStats(counts=counts, oldest_pending_at=oldest)
 
     async def get_check(
         self,

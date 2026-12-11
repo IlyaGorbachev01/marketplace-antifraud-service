@@ -1,10 +1,11 @@
 import logging
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import AsyncIterator
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from src.application.exceptions import AdContractError, AdUnavailable
@@ -23,6 +24,8 @@ from src.infrastructure.persistence.database import (
     create_session_factory,
 )
 from src.infrastructure.persistence.store import SQLAlchemyModerationStore
+from src.observability.metrics import AntifraudMetrics
+from src.observability.metrics import metrics as default_metrics
 from src.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -40,8 +43,10 @@ def create_app(
     ad_gateway: AdGateway | None = None,
     auth_gateway: AuthGateway | None = None,
     jev_client: JevClient | None = None,
+    metrics: AntifraudMetrics | None = None,
 ) -> FastAPI:
     app_settings = settings or Settings()
+    app_metrics = metrics or default_metrics
     engine = None
     if store is None:
         engine = create_engine(app_settings)
@@ -62,6 +67,7 @@ def create_app(
         app.state.store = store
         app.state.budget = budget
         app.state.policy = policy
+        app.state.metrics = app_metrics
         app.state.prompt_version = PROMPT_VERSION
         app.state.jev_client = jev_client or HttpJevClient(
             http_client,
@@ -109,6 +115,29 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "service": "antifraud"}
+
+    @app.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics() -> Response:
+        try:
+            stats = await store.queue_stats()
+            oldest = None
+            if stats.oldest_pending_at is not None:
+                oldest = (datetime.now(UTC) - stats.oldest_pending_at).total_seconds()
+            app_metrics.update_queue(
+                stats.counts,
+                oldest_pending_seconds=oldest,
+            )
+            budget = await store.budget_snapshot()
+            app_metrics.update_budget(
+                remaining=budget.remaining_requests,
+                spent=budget.spent_requests,
+            )
+        except Exception:  # noqa: BLE001 - scrape не должен падать
+            logger.exception("failed to collect database metrics")
+        return Response(
+            content=app_metrics.registry.render(),
+            media_type="text/plain; version=0.0.4",
+        )
 
     @app.get("/ready")
     async def ready() -> JSONResponse:
@@ -167,6 +196,8 @@ def create_app(
             app.state.prompt_version,
             force=payload.force,
         )
+        if result.created:
+            app_metrics.tasks_enqueued.inc()
         return JSONResponse(
             status_code=202,
             content={

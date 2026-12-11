@@ -130,6 +130,12 @@ class AccountEnforcement:
 
 
 @dataclass(frozen=True)
+class QueueStats:
+    counts: dict[str, int]
+    oldest_pending_at: datetime | None
+
+
+@dataclass(frozen=True)
 class EnqueueResult:
     task: ModerationTask
     created: bool

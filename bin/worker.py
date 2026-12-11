@@ -19,6 +19,8 @@ from src.infrastructure.persistence.database import (
     create_session_factory,
 )
 from src.infrastructure.persistence.store import SQLAlchemyModerationStore
+from src.observability.metrics import metrics
+from src.observability.server import start_metrics_server
 from src.settings import Settings
 
 
@@ -32,6 +34,11 @@ def configure_logging() -> None:
 async def main() -> None:
     configure_logging()
     settings = Settings()
+    start_metrics_server(
+        metrics,
+        settings.metrics_port,
+        enabled=settings.metrics_enabled,
+    )
     engine = create_engine(settings)
     http_client = httpx.AsyncClient()
     store = SQLAlchemyModerationStore(create_session_factory(engine))

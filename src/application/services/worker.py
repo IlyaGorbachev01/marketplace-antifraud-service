@@ -29,6 +29,14 @@ from src.domain.entities import (
     ModerationTask,
 )
 from src.domain.moderation import CATEGORY_ORDER
+from src.observability.metrics import (
+    AntifraudMetrics,
+    classify_error,
+    decision_metrics,
+)
+from src.observability.metrics import (
+    metrics as default_metrics,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +84,7 @@ class ModerationWorker:
         enforcement: EnforcementService,
         policy: ModerationPolicy,
         config: WorkerConfig,
+        metrics: AntifraudMetrics | None = None,
     ) -> None:
         self._store = store
         self._jev = jev
@@ -83,6 +92,7 @@ class ModerationWorker:
         self._enforcement = enforcement
         self._policy = policy
         self._config = config
+        self._metrics = metrics or default_metrics
 
     async def run(self, stop: asyncio.Event) -> None:
         last_sweep = 0.0
@@ -93,9 +103,11 @@ class ModerationWorker:
                 if now - last_sweep >= self._config.sweeper_interval_seconds:
                     released = await self._store.release_expired_leases()
                     if released:
+                        self._metrics.expired_leases.inc(released)
                         logger.warning(
                             "released expired moderation leases: %s", released
                         )
+                    await self._refresh_metrics()
                     last_sweep = now
                 if now - last_enforcement >= self._config.enforcement_interval_seconds:
                     await self._enforcement.process_pending_once()
@@ -123,7 +135,11 @@ class ModerationWorker:
             task.content_version,
             task.attempts,
         )
-        await self.process_task(task)
+        started = monotonic()
+        try:
+            await self.process_task(task)
+        finally:
+            self._metrics.moderation_duration.observe(monotonic() - started)
         return True
 
     async def process_task(self, task: ModerationTask) -> None:
@@ -137,6 +153,7 @@ class ModerationWorker:
             await self._store.mark_task_done(task.id, note="ad_not_found")
             return
         if not self._snapshot_matches(task, snapshot):
+            self._metrics.stale_results.inc(stage="snapshot")
             await self._store.mark_task_done(task.id, note="stale_content")
             return
         if snapshot.status == AdContentStatus.ARCHIVED:
@@ -159,6 +176,11 @@ class ModerationWorker:
             check = await self._assess(task, snapshot)
             if check is None:
                 return
+            decision_metrics(
+                self._metrics,
+                decision=check.decision.value if check.decision else "none",
+                categories=(category.value for category in check.categories),
+            )
         else:
             logger.info(
                 "reusing stored moderation check ad_id=%s version=%s prompt=%s",
@@ -177,6 +199,7 @@ class ModerationWorker:
         try:
             assessment = await self._jev.assess(snapshot.moderation_text)
         except JevBudgetExhausted as exc:
+            self._metrics.jev_errors.inc(kind="budget_exhausted")
             await self._retry(
                 task,
                 f"jev_budget_exhausted: {exc}",
@@ -185,6 +208,7 @@ class ModerationWorker:
             )
             return None
         except JevAuthError as exc:
+            self._metrics.jev_errors.inc(kind="auth")
             logger.error("Jev authorization failed; moderation is paused: %s", exc)
             await self._retry(
                 task,
@@ -194,22 +218,33 @@ class ModerationWorker:
             )
             return None
         except JevConfigurationError as exc:
+            self._metrics.jev_errors.inc(kind="configuration")
             logger.error("Jev is not configured: %s", exc)
             await self._retry(task, f"jev_configuration_error: {exc}", failed=True)
             return None
         except JevRateLimited as exc:
+            self._metrics.jev_errors.inc(kind="rate_limited")
             delay = exc.retry_after
             if delay is None or delay <= 0:
                 delay = self._backoff(task.attempts)
             await self._retry(task, f"jev_rate_limited: {exc}", delay=delay)
             return None
         except JevRequestError as exc:
+            self._metrics.jev_errors.inc(kind="request")
             await self._retry(task, f"jev_request_error: {exc}", failed=True)
             return None
         except JevError as exc:
+            self._metrics.jev_errors.inc(
+                kind={
+                    "JevTimeout": "timeout",
+                    "JevUnavailable": "unavailable",
+                    "JevInvalidResponse": "invalid_response",
+                }.get(type(exc).__name__, "error")
+            )
             await self._retry(task, f"jev_error: {type(exc).__name__}: {exc}")
             return None
         except Exception as exc:  # noqa: BLE001 - задача не должна теряться
+            self._metrics.jev_errors.inc(kind="unexpected")
             logger.exception("unexpected Jev client failure")
             await self._retry(task, f"jev_unexpected: {type(exc).__name__}: {exc}")
             return None
@@ -305,6 +340,9 @@ class ModerationWorker:
             await self._retry(task, outcome.detail or "ad_unavailable")
             return
 
+        if outcome.result == ApplyResult.STALE:
+            self._metrics.stale_results.inc(stage="ad_apply")
+
         application_status = self._application_status(outcome.result)
         await self._store.update_check_application(check.id, application_status)
         await self._store.mark_task_done(task.id, note=outcome.result.value)
@@ -330,6 +368,10 @@ class ModerationWorker:
         if failed is None:
             failed = task.attempts >= self._config.max_attempts
         next_attempt_at = datetime.now(UTC) + timedelta(seconds=delay)
+        self._metrics.task_retries.inc(
+            kind=classify_error(error),
+            failed=str(failed).lower(),
+        )
         logger.warning(
             "moderation task retry ad_id=%s version=%s attempts=%s failed=%s: %s",
             task.ad_id,
@@ -350,6 +392,21 @@ class ModerationWorker:
         return min(
             self._config.retry_base_seconds * (2**exponent),
             self._config.retry_max_seconds,
+        )
+
+    async def _refresh_metrics(self) -> None:
+        stats = await self._store.queue_stats()
+        oldest = None
+        if stats.oldest_pending_at is not None:
+            oldest = (datetime.now(UTC) - stats.oldest_pending_at).total_seconds()
+        self._metrics.update_queue(
+            stats.counts,
+            oldest_pending_seconds=oldest,
+        )
+        budget = await self._store.budget_snapshot()
+        self._metrics.update_budget(
+            remaining=budget.remaining_requests,
+            spent=budget.spent_requests,
         )
 
     @staticmethod

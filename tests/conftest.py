@@ -20,6 +20,7 @@ from src.domain.entities import (
     ModerationApplicationRequest,
     ModerationCheck,
     ModerationTask,
+    QueueStats,
     TaskStatus,
 )
 from src.domain.moderation import CATEGORY_ORDER, JevAssessment, JevUsage
@@ -228,6 +229,20 @@ class FakeModerationStore(ModerationStore):
                 )
                 released += 1
         return released
+
+    async def queue_stats(self) -> QueueStats:
+        counts = {status.value: 0 for status in TaskStatus}
+        for task in self.tasks.values():
+            counts[task.status.value] += 1
+        pending = [
+            task.created_at
+            for task in self.tasks.values()
+            if task.status == TaskStatus.PENDING
+        ]
+        return QueueStats(
+            counts=counts,
+            oldest_pending_at=min(pending) if pending else None,
+        )
 
     async def get_check(
         self,

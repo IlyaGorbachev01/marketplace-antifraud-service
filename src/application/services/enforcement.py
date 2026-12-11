@@ -9,6 +9,8 @@ from src.domain.entities import (
     EnforcementStatus,
     ModerationCheck,
 )
+from src.observability.metrics import AntifraudMetrics
+from src.observability.metrics import metrics as default_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -38,11 +40,13 @@ class EnforcementService:
         auth: AuthGateway,
         ad: AdGateway,
         config: EnforcementConfig | None = None,
+        metrics: AntifraudMetrics | None = None,
     ) -> None:
         self._store = store
         self._auth = auth
         self._ad = ad
         self._config = config or EnforcementConfig()
+        self._metrics = metrics or default_metrics
 
     async def after_blocked_fraud(self, check: ModerationCheck) -> None:
         if not check.is_fraud:
@@ -102,6 +106,7 @@ class EnforcementService:
                 error=f"{type(exc).__name__}: {exc}",
                 failed=failed,
             )
+            self._metrics.enforcements.inc(outcome="failed")
             return False
         except Exception as exc:  # noqa: BLE001 - санкция не должна теряться
             failed = enforcement.attempts + 1 >= self._config.max_attempts
@@ -115,9 +120,11 @@ class EnforcementService:
                 error=f"{type(exc).__name__}: {exc}",
                 failed=failed,
             )
+            self._metrics.enforcements.inc(outcome="failed")
             return False
 
         await self._store.mark_enforcement_done(enforcement.id)
+        self._metrics.enforcements.inc(outcome="done")
         logger.warning(
             "account enforced user_id=%s rule=%s",
             enforcement.user_id,

@@ -13,6 +13,7 @@ from src.domain.entities import (
     ModerationApplicationRequest,
     ModerationCheck,
     ModerationTask,
+    QueueStats,
 )
 from src.domain.moderation import JevUsage
 
@@ -59,6 +60,9 @@ class ModerationStore(ABC):
 
     @abstractmethod
     async def release_expired_leases(self) -> int: ...
+
+    @abstractmethod
+    async def queue_stats(self) -> QueueStats: ...
 
     @abstractmethod
     async def get_check(

@@ -71,7 +71,11 @@ services:
       MODERATION_APPROVE_THRESHOLD: ${MODERATION_APPROVE_THRESHOLD:-0.2}
       FRAUD_SANCTION_THRESHOLD: ${FRAUD_SANCTION_THRESHOLD:-3}
       FRAUD_SANCTION_WINDOW_DAYS: ${FRAUD_SANCTION_WINDOW_DAYS:-7}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+      METRICS_PORT: ${METRICS_PORT:-9100}
       PORT: "8005"
+    expose:
+      - "8005"
     depends_on:
       antifraud-postgres:
         condition: service_healthy
@@ -87,6 +91,8 @@ services:
       context: .
     command: ["uv", "run", "python", "-m", "bin.worker"]
     environment: *antifraud-environment
+    expose:
+      - "9100"
     depends_on:
       antifraud-postgres:
         condition: service_healthy
@@ -100,6 +106,8 @@ services:
       context: .
     command: ["uv", "run", "python", "-m", "bin.consumer"]
     environment: *antifraud-environment
+    expose:
+      - "9100"
     depends_on:
       antifraud-postgres:
         condition: service_healthy
