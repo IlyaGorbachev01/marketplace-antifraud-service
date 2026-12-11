@@ -12,6 +12,7 @@ from src.application.services.enforcement import EnforcementConfig, EnforcementS
 from src.application.services.worker import ModerationWorker, WorkerConfig
 from src.domain.decisions import ModerationDecision, ModerationPolicy
 from src.domain.entities import (
+    AdContentStatus,
     ApplicationStatus,
     ApplyResult,
     TaskStatus,
@@ -82,6 +83,21 @@ async def test_approved_check_is_applied_to_ad() -> None:
     assert check.application_status == ApplicationStatus.APPLIED
     assert ad.apply_calls[0][1].decision == ModerationDecision.APPROVED
     assert jev.calls == ["Продам телефон\n\nХорошее состояние"]
+
+
+async def test_active_snapshot_is_moderated() -> None:
+    store = FakeModerationStore()
+    ad = FakeAdGateway({1: make_snapshot(status=AdContentStatus.ACTIVE)})
+    jev = FakeJevClient(make_assessment({"fraud": 0.9}))
+    worker = build_worker(store, ad, jev)
+    await store.enqueue_task(make_snapshot(status=AdContentStatus.ACTIVE), "v3")
+
+    await worker.run_once()
+
+    check = await store.get_check(1, 1, "hash-1", "v3")
+    assert check is not None
+    assert check.decision == ModerationDecision.BLOCKED
+    assert ad.apply_calls[0][1].decision == ModerationDecision.BLOCKED
 
 
 async def test_blocked_check_saves_reason_and_categories() -> None:

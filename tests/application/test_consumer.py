@@ -90,15 +90,26 @@ async def test_malformed_message_is_ignored(
     ).reason == "invalid_ad_id"
 
 
-async def test_non_pending_snapshot_is_ignored(
+async def test_unsupported_snapshot_status_is_ignored(
+    handler: ModerationEventConsumer,
+) -> None:
+    handler.ad.snapshots[1] = make_snapshot(status=AdContentStatus.ARCHIVED)  # type: ignore[attr-defined]
+
+    result = await handler.handle_message(envelope("ad.updated", ad_id=1))
+
+    assert result.outcome == ConsumerOutcome.IGNORED
+    assert result.reason == "unsupported_status:archived"
+
+
+async def test_active_snapshot_is_queued_for_moderation(
     handler: ModerationEventConsumer,
 ) -> None:
     handler.ad.snapshots[1] = make_snapshot(status=AdContentStatus.ACTIVE)  # type: ignore[attr-defined]
 
     result = await handler.handle_message(envelope("ad.updated", ad_id=1))
 
-    assert result.outcome == ConsumerOutcome.IGNORED
-    assert result.reason == "not_pending:active"
+    assert result.outcome == ConsumerOutcome.QUEUED
+    assert result.ad_id == 1
 
 
 async def test_deleted_ad_is_ignored(handler: ModerationEventConsumer) -> None:

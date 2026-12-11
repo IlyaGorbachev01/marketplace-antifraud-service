@@ -159,10 +159,13 @@ class ModerationWorker:
         if snapshot.status == AdContentStatus.ARCHIVED:
             await self._store.mark_task_done(task.id, note="ad_archived")
             return
-        if snapshot.status != AdContentStatus.PENDING and not task.force:
+        if (
+            snapshot.status not in (AdContentStatus.PENDING, AdContentStatus.ACTIVE)
+            and not task.force
+        ):
             await self._store.mark_task_done(
                 task.id,
-                note=f"not_pending:{snapshot.status.value}",
+                note=f"unsupported_status:{snapshot.status.value}",
             )
             return
 

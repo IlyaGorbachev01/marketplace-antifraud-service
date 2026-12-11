@@ -72,11 +72,14 @@ class ModerationEventConsumer:
                 reason="ad_not_found",
                 event=event,
             )
-        if snapshot.status != AdContentStatus.PENDING:
+        if snapshot.status not in (
+            AdContentStatus.PENDING,
+            AdContentStatus.ACTIVE,
+        ):
             return ConsumerResult(
                 ConsumerOutcome.IGNORED,
                 ad_id=ad_id,
-                reason=f"not_pending:{snapshot.status.value}",
+                reason=f"unsupported_status:{snapshot.status.value}",
                 event=event,
             )
 
