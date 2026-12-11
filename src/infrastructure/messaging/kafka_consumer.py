@@ -59,11 +59,16 @@ class KafkaModerationConsumer:
                     for message in messages:
                         if stop.is_set():
                             break
-                        await self._process_with_retry(
+                        handled = await self._process_with_retry(
                             message.value,
                             stop,
                             ad_id=message.key,
                         )
+                        # Коммитим только реально обработанное событие. Если
+                        # остановка пришла во время ретраев или уже после них,
+                        # offset не двигаем: сообщение перечитается при старте.
+                        if not handled or stop.is_set():
+                            break
                         try:
                             await consumer.commit(
                                 {
@@ -89,7 +94,12 @@ class KafkaModerationConsumer:
         stop: asyncio.Event,
         *,
         ad_id: bytes | None,
-    ) -> None:
+    ) -> bool:
+        """Обрабатывает событие с ретраями.
+
+        Возвращает ``True``, только если событие действительно обработано.
+        ``False`` означает, что пришла остановка и offset коммитить нельзя.
+        """
         delay = self._retry_base_seconds
         while not stop.is_set():
             try:
@@ -116,7 +126,8 @@ class KafkaModerationConsumer:
                 result.ad_id,
                 result.reason,
             )
-            return
+            return True
+        return False
 
     @staticmethod
     async def _sleep(stop: asyncio.Event, delay: float) -> None:
